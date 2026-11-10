@@ -27,7 +27,7 @@ const msg = {
 const events = []
 
 /** 记录调用顺序的假 Router / 假旧路径。 */
-function harness({ handler, fail = false } = {}) {
+function harness({ handler, fail = false, receipt = undefined } = {}) {
   const calls = { router: 0, legacy: 0, events: [] }
   const intake = createRouterIntake({
     getHandler: () => {
@@ -36,6 +36,7 @@ function harness({ handler, fail = false } = {}) {
         calls.router++
         calls.events.push(inbound.event_key)
         if (fail) throw new Error('router exploded')
+        return receipt
       }
     },
     onEvent: (event) => events.push(event),
@@ -79,6 +80,16 @@ const o1 = await oversized.intake.accept({ ...msg, text: 'x'.repeat(32 * 1024 + 
 check('oversized rejected not truncated', o1.status === 'rejected' && o1.reason === 'input_too_large')
 check('oversized never reaches handler', oversized.calls.router === 0)
 
+// W1-4 回执：Router handler 的结构化结果原样回到调用方，并进 trace。
+const receipted = harness({ receipt: { status: 'accepted', ticket_id: 'tkt-1', receive_id: 'rcv-1' } })
+const r2 = await receipted.intake.accept(msg, { botId: 99999 })
+check('intake returns structured receipt', r2.receipt?.status === 'accepted' && r2.receipt?.ticket_id === 'tkt-1')
+check('receipt is traced', events.some((e) => e.stage === 'router-receipt' && e.ok === true && e.reason.includes('accepted')))
+
+const odd = harness({ receipt: { weird: true } })
+const r3 = await odd.intake.accept(msg, { botId: 99999 })
+check('unknown receipt normalized', r3.receipt?.status === 'unknown' && !('weird' in r3.receipt))
+
 // 结构断言：bridge 在 routerOnly 分支后必须立即 return，且该分支位于旧命令/模型路径之前。
 const bridgeSource = readFileSync(join(here, '..', 'lib', 'bridge.js'), 'utf8')
 const branchIndex = bridgeSource.indexOf("if (this.config.routerOnly === true) {")
@@ -92,6 +103,9 @@ check('routerOnly branch precedes legacy command path', branchIndex >= 0 && lega
 const modelIndex = bridgeSource.indexOf('agent.followup(')
 check('routerOnly branch precedes model turn', branchIndex >= 0 && modelIndex >= 0 && branchIndex < modelIndex)
 check('bridge exposes setRouterHandler', bridgeSource.includes('setRouterHandler(handler)'))
+const apiStart = bridgeSource.indexOf('createExtensionApi()')
+const apiSlice = apiStart >= 0 ? bridgeSource.slice(apiStart, apiStart + 8000) : ''
+check('extension api exposes setRouterHandler', apiSlice.includes('setRouterHandler: (handler)'))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
