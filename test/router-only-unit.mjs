@@ -85,6 +85,8 @@ const branchIndex = bridgeSource.indexOf("if (this.config.routerOnly === true) {
 const branchSlice = branchIndex >= 0 ? bridgeSource.slice(branchIndex, branchIndex + 400) : ''
 check('bridge has routerOnly branch', branchIndex >= 0)
 check('branch returns before any fallback', branchSlice.includes('await this.#routeToRouterOnly(message)') && branchSlice.includes('return'))
+const engageIndex = bridgeSource.indexOf('await this.#engagePassive(message, mark)')
+check('routerOnly branch precedes passive engagement/stickers', branchIndex >= 0 && engageIndex >= 0 && branchIndex < engageIndex)
 const legacyIndex = bridgeSource.indexOf("if (this.config.checkinEnabled && isCheckinIntent(")
 check('routerOnly branch precedes legacy command path', branchIndex >= 0 && legacyIndex >= 0 && branchIndex < legacyIndex)
 const modelIndex = bridgeSource.indexOf('agent.followup(')
