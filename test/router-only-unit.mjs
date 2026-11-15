@@ -3,9 +3,12 @@
  *
  * 证据层：MOCK。只证明 intake 的状态机与 bridge 的提前 return 结构；真实 QQ/宿主行为为 NOT_RUN。
  */
-import { readFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
+import { QQBridge } from '../lib/bridge.js'
 import { createRouterIntake } from '../lib/router/normalized-inbound.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -90,22 +93,80 @@ const odd = harness({ receipt: { weird: true } })
 const r3 = await odd.intake.accept(msg, { botId: 99999 })
 check('unknown receipt normalized', r3.receipt?.status === 'unknown' && !('weird' in r3.receipt))
 
+// router-only 下 notice/request listeners 不注册，且消息事件不会触发旧出站副作用。
+{
+  const dir = mkdtempSync(join(tmpdir(), 'qq-router-only-'))
+  const mockServer = new EventEmitter()
+  mockServer.sent = []
+  mockServer.currentSocket = () => ({ readyState: 1, OPEN: 1 })
+  mockServer.sendSegments = async (...args) => { mockServer.sent.push(args); return { data: { message_id: 'unexpected' } } }
+  const traces = []
+  const bridge = new QQBridge(
+    { on: () => () => {}, emit() {}, get: () => undefined },
+    { cwd: dir, routerOnly: true, botQq: 99999, allowGroups: [55501], allowUsers: [10001], pokeEnabled: true,
+      welcomeEnabled: true, adminWatchEnabled: true, verifyEnabled: true, notifyEnabled: false },
+    mockServer,
+    { info() {}, warn() {}, error() {} },
+  )
+  bridge.trace = { event: (event) => traces.push(event) }
+  bridge.start()
+  mockServer.emit('notice', { noticeType: 'notify', subType: 'poke', groupId: 55501, userId: 10001, targetId: 99999 })
+  mockServer.emit('notice', { noticeType: 'group_increase', groupId: 55501, userId: 10002, selfId: 99999 })
+  mockServer.emit('request', { requestType: 'group', subType: 'add', groupId: 55501, userId: 10002, flag: 'request-1', comment: '' })
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 0))
+  check('router-only does not register notice/request listeners', mockServer.listenerCount('notice') === 0 && mockServer.listenerCount('request') === 0)
+  check('router-only poke/welcome/request events never send', mockServer.sent.length === 0, String(mockServer.sent.length))
+  check('router-only legacy egress disabled is traced', traces.some((event) => event.reason === 'router-only: legacy notice/request egress disabled'))
+  bridge.stop()
+  rmSync(dir, { recursive: true, force: true })
+}
+
 // 结构断言：bridge 在 routerOnly 分支后必须立即 return，且该分支位于旧命令/模型路径之前。
 const bridgeSource = readFileSync(join(here, '..', 'lib', 'bridge.js'), 'utf8')
-const branchIndex = bridgeSource.indexOf("if (this.config.routerOnly === true) {")
-const branchSlice = branchIndex >= 0 ? bridgeSource.slice(branchIndex, branchIndex + 400) : ''
-check('bridge has routerOnly branch', branchIndex >= 0)
-check('branch returns before any fallback', branchSlice.includes('await this.#routeToRouterOnly(message)') && branchSlice.includes('return'))
+// 定位“路由调用点”本身，而不是文件里第一处 routerOnly 判定（P1-5 在扩展出口也有一处同名判定）
+const routerCallIndex = bridgeSource.indexOf('await this.#routeToRouterOnly(message)')
+const branchSlice = routerCallIndex >= 0 ? bridgeSource.slice(Math.max(0, routerCallIndex - 300), routerCallIndex + 200) : ''
+check('bridge has routerOnly branch', routerCallIndex >= 0 && branchSlice.includes('if (this.config.routerOnly === true) {'))
+check('branch returns before any fallback', branchSlice.includes('return'))
+// P1-5：router-only 下旧扩展出站必须失败关闭（唯一出站 = sendRouterText）
+const extensionSendIndex = bridgeSource.indexOf('async #extensionSend(')
+const extensionSlice = extensionSendIndex >= 0 ? bridgeSource.slice(extensionSendIndex, extensionSendIndex + 900) : ''
+check('legacy extension outbound is closed under router-only', extensionSlice.includes('if (this.config.routerOnly === true) {')
+  && extensionSlice.includes('host Outbox'))
 const engageIndex = bridgeSource.indexOf('await this.#engagePassive(message, mark)')
-check('routerOnly branch precedes passive engagement/stickers', branchIndex >= 0 && engageIndex >= 0 && branchIndex < engageIndex)
+check('routerOnly branch precedes passive engagement/stickers', routerCallIndex >= 0 && engageIndex >= 0 && routerCallIndex < engageIndex)
 const legacyIndex = bridgeSource.indexOf("if (this.config.checkinEnabled && isCheckinIntent(")
-check('routerOnly branch precedes legacy command path', branchIndex >= 0 && legacyIndex >= 0 && branchIndex < legacyIndex)
+check('routerOnly branch precedes legacy command path', routerCallIndex >= 0 && legacyIndex >= 0 && routerCallIndex < legacyIndex)
 const modelIndex = bridgeSource.indexOf('agent.followup(')
-check('routerOnly branch precedes model turn', branchIndex >= 0 && modelIndex >= 0 && branchIndex < modelIndex)
-check('bridge exposes setRouterHandler', bridgeSource.includes('setRouterHandler(handler)'))
+check('routerOnly branch precedes model turn', routerCallIndex >= 0 && modelIndex >= 0 && routerCallIndex < modelIndex)
+check('bridge host method requires capability options', bridgeSource.includes('setRouterHandler(handler, options = {})') && bridgeSource.includes('#hasHostCapability(capability)'))
 const apiStart = bridgeSource.indexOf('createExtensionApi()')
-const apiSlice = apiStart >= 0 ? bridgeSource.slice(apiStart, apiStart + 8000) : ''
-check('extension api exposes setRouterHandler', apiSlice.includes('setRouterHandler: (handler)'))
+const hostApiStart = bridgeSource.indexOf('  createHostApi()')
+const apiSlice = apiStart >= 0 && hostApiStart > apiStart ? bridgeSource.slice(apiStart, hostApiStart) : ''
+check('generic extension api excludes host router methods', !apiSlice.includes('setRouterHandler') && !apiSlice.includes('sendRouterText'))
+const hostApiSlice = hostApiStart >= 0 ? bridgeSource.slice(hostApiStart, hostApiStart + 500) : ''
+check('host-only api provides gated router methods', hostApiSlice.includes('setRouterHandler:') && hostApiSlice.includes('sendRouterText:'))
+
+// P1（本轮）：router-only 必须是一个「全局出站栅栏」，而不只是拦掉 notice/request 和旧扩展 API。
+// 桥自己的提醒、日报、外部播报/webhook、推送通知都在 Outbox 之外，必须整体关闭。
+const startIndex = bridgeSource.indexOf('  start() {')
+const startSlice = startIndex >= 0 ? bridgeSource.slice(startIndex, startIndex + 5200) : ''
+check('router-only start() skips reminder/日报/外部播报启动',
+  startSlice.includes("if (this.config.routerOnly !== true) {")
+  && startSlice.includes('#loadReminders()')
+  && startSlice.includes('#startExternalServices()')
+  && startSlice.includes("'router-only: reminder/daily-report/external-service egress disabled"))
+const reminderIndex = bridgeSource.indexOf('async #deliverReminder(rem) {')
+const reminderSlice = reminderIndex >= 0 ? bridgeSource.slice(reminderIndex, reminderIndex + 400) : ''
+check('bridge reminder delivery is fenced under router-only', reminderSlice.includes("if (this.config.routerOnly === true)"))
+const replyIndex = bridgeSource.indexOf('async #replyTo(route, text,')
+const replySlice = replyIndex >= 0 ? bridgeSource.slice(replyIndex, replyIndex + 520) : ''
+check('bridge reply path is fenced under router-only',
+  replySlice.includes("if (this.config.routerOnly === true)")
+  && replySlice.includes('host Outbox'))
+const notifyIndex = bridgeSource.indexOf('  #notify(text) {')
+const notifySlice = notifyIndex >= 0 ? bridgeSource.slice(notifyIndex, notifyIndex + 240) : ''
+check('bridge push notification is silent under router-only', notifySlice.includes("if (this.config.routerOnly === true) return"))
 
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)

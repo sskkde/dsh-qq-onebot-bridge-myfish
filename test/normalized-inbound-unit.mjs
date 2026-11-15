@@ -62,6 +62,17 @@ check('unsupported message type rejected', !badType.ok && badType.reason === 'un
 const badGroup = normalizeInbound({ ...groupMsg, groupId: 0 })
 check('group without group id rejected', !badGroup.ok && badGroup.reason === 'invalid_group_id')
 
+const imageOnly = normalizeInbound({ ...groupMsg, text: '', images: [{ kind: 'image', url: 'https://example.invalid/a.png' }] })
+check('image-only inbound rejected as unsupported attachment', !imageOnly.ok && imageOnly.code === 'ATTACHMENTS_UNSUPPORTED' && imageOnly.field === 'message')
+const imageAndText = normalizeInbound({ ...groupMsg, text: 'caption', images: [{ kind: 'image' }] })
+check('image plus text inbound rejected as unsupported attachment', !imageAndText.ok && imageAndText.code === 'ATTACHMENTS_UNSUPPORTED' && imageAndText.field === 'message')
+const fileOnly = normalizeInbound({ ...groupMsg, text: '', files: [{ name: 'report.pdf' }] })
+check('file-only inbound rejected as unsupported attachment', !fileOnly.ok && fileOnly.code === 'ATTACHMENTS_UNSUPPORTED' && fileOnly.field === 'message')
+const recordForward = normalizeInbound({ ...groupMsg, text: '', records: [{ file: 'voice.amr' }], forwards: [{ id: 'forward-1' }] })
+check('record/forward inbound rejected as unsupported attachment', !recordForward.ok && recordForward.code === 'ATTACHMENTS_UNSUPPORTED' && recordForward.field === 'message')
+const emptyText = normalizeInbound({ ...groupMsg, text: '   ' })
+check('empty text inbound rejected', !emptyText.ok && emptyText.code === 'EMPTY_TEXT_UNSUPPORTED' && emptyText.field === 'message')
+
 const exact = 'x'.repeat(MAX_INBOUND_BYTES)
 const over = 'x'.repeat(MAX_INBOUND_BYTES + 1)
 const exactRes = normalizeInbound({ ...privateMsg, text: exact })

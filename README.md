@@ -592,6 +592,17 @@ npm run shortcut
 
 > 部署事实：本插件是 **DSH bundle**，运行在 DSH profile 内，`@deepseek-ai/dsh-*`、`@deepseek-ai/schemastery` 等官方 peer 依赖随 profile 一起装好。**官方包必须写全作用域名**：不带作用域的 `schemastery` 是另一个包（3.18.0），只有在"别的插件恰好把它 hoist 到共享 node_modules"时才能解析——v0.4.0 之前 `lib/` 正是这么写的，换到干净环境立刻 `ERR_MODULE_NOT_FOUND`（[issue #1](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/issues/1)）；现已统一用作用域名，并由 `test/static-unit.mjs` 静态守住（裸名/未声明的 import 直接测试失败）。`ws` 是普通运行时依赖，本地目录安装要按上面「安装」一节先 `npm install`。把 `lib/` 单独拷出来裸跑仍然跑不起来（设计如此，不是缺依赖）。
 
+## R3：受控文件出站 seam（2026-11-14，隔离验证）
+
+R3 在宿主专属 API 上新增 `sendRouterFile`（`ctx.qqBridge.sendRouterFile`，与 `sendRouterText` 同一 host capability 保护，通用 extension API 永远拿不到）：
+
+- 仅在 `routerOnly` 下工作；payload 校验、目标白名单、`resolveSendPath` 路径校验（凭据/密钥类文件拒绝，新增 `routerFileRoots` 允许根与 `routerFileMaxBytes` 上限）都在提交前完成——这些失败一律 `failed + provably_not_submitted`，可安全有界重试。
+- 底层走既有 OneBot `upload_private_file`/`upload_group_file` action；只有 action 成功且返回**真实非空 `file_id`** 才值得映射为 `file_action_ack`。成功但 file_id 缺失/null、retcode 非零、超时一律保守 `unknown`（不补造 ID、不自动重发）；同一 attempt 的 `client_msg_id` 去重拒绝重复提交。
+- 同一 attempt 的 staging 副本由宿主 ArtifactPort 生成并释放；本 seam 只搬运封存字节，不创建第二发送队列，也不重开旧 `qq_send_file` 给模型。
+- 单元测试：`test/file-delivery-unit.mjs`（capability / routerOnly / payload / 路径 / 目标 / 去重 / file_id 透传 / unknown 纪律）。
+
+真实 QQ 文件送达 NOT_RUN；`sent + file_id` 只表示 NapCat 报告的文件动作完成，不是接收者已收/已下载/已读。
+
 ## 更新日志
 
 > **每个发过的版本都有 Release 页**（27 个 tag 全覆盖：该版改了什么 + 与上一版的完整 diff 链接）：
