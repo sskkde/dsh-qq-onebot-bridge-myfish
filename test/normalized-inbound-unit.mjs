@@ -92,5 +92,61 @@ check('botId 0 tolerated', noBot.ok && noBot.value.bot_id === 0)
 const badBot = normalizeInbound(privateMsg, { botId: 'x' })
 check('invalid botId normalized to 0', badBot.ok && badBot.value.bot_id === 0)
 
+// —— J-SL02（R3 SnowLuma）：数字 message_id 无损归一化（OneBot 数字 id 可为负） ——
+const numPos = normalizeInbound({ ...privateMsg, messageId: 123456 }, { botId: 99999 })
+check('numeric positive safe-integer id accepted',
+  numPos.ok && numPos.value.source_event_id === '123456'
+  && numPos.value.event_key === 'qq:v1:99999:private:10001:123456')
+const numNeg = normalizeInbound({ ...privateMsg, messageId: -2115079469 }, { botId: 99999 })
+check('numeric negative id accepted (SnowLuma shape)',
+  numNeg.ok && numNeg.value.source_event_id === '-2115079469'
+  && numNeg.value.event_key === 'qq:v1:99999:private:10001:-2115079469')
+
+// 等价字符串/数值 → 同一规范 key（去重稳定）；trim 后同形。
+const strNeg = normalizeInbound({ ...privateMsg, messageId: '-2115079469' }, { botId: 99999 })
+check('string form of numeric id shares canonical key', strNeg.ok && strNeg.value.event_key === numNeg.value.event_key)
+const strTrim = normalizeInbound({ ...privateMsg, messageId: '  -2115079469  ' }, { botId: 99999 })
+check('whitespace-padded string id shares canonical key', strTrim.ok && strTrim.value.event_key === numNeg.value.event_key)
+const otherNum = normalizeInbound({ ...privateMsg, messageId: -2115079470 }, { botId: 99999 })
+check('different numeric ids do not collide', otherNum.ok && otherNum.value.event_key !== numNeg.value.event_key)
+
+// 非法形状 fail-closed，保持 missing_source_event_id 拒绝语义。
+const unsafe = normalizeInbound({ ...privateMsg, messageId: 9007199254740992 }, { botId: 99999 }) // 2^53
+check('unsafe integer id rejected', !unsafe.ok && unsafe.reason === 'missing_source_event_id')
+const nanId = normalizeInbound({ ...privateMsg, messageId: Number.NaN }, { botId: 99999 })
+check('NaN id rejected', !nanId.ok && nanId.reason === 'missing_source_event_id')
+const infId = normalizeInbound({ ...privateMsg, messageId: Number.POSITIVE_INFINITY }, { botId: 99999 })
+check('Infinity id rejected', !infId.ok && infId.reason === 'missing_source_event_id')
+const negInfId = normalizeInbound({ ...privateMsg, messageId: Number.NEGATIVE_INFINITY }, { botId: 99999 })
+check('-Infinity id rejected', !negInfId.ok && negInfId.reason === 'missing_source_event_id')
+const floatId = normalizeInbound({ ...privateMsg, messageId: 1.5 }, { botId: 99999 })
+check('fractional id rejected', !floatId.ok && floatId.reason === 'missing_source_event_id')
+const nullId = normalizeInbound({ ...privateMsg, messageId: null }, { botId: 99999 })
+check('null id rejected', !nullId.ok && nullId.reason === 'missing_source_event_id')
+const objId = normalizeInbound({ ...privateMsg, messageId: { id: 1 } }, { botId: 99999 })
+check('object id rejected', !objId.ok && objId.reason === 'missing_source_event_id')
+const boolId = normalizeInbound({ ...privateMsg, messageId: true }, { botId: 99999 })
+check('boolean id rejected', !boolId.ok && boolId.reason === 'missing_source_event_id')
+const zeroId = normalizeInbound({ ...privateMsg, messageId: 0 }, { botId: 99999 })
+check('zero numeric id accepted (safe integer, not QQ-number-validated)', zeroId.ok && zeroId.value.source_event_id === '0')
+
+// group 通道数字 id + reply_to 数值正负/非法输入。
+const groupNum = normalizeInbound({ ...groupMsg, messageId: -999 }, { botId: 99999 })
+check('group numeric negative id accepted', groupNum.ok && groupNum.value.event_key === 'qq:v1:99999:group:55501:-999')
+const replyPos = normalizeInbound({ ...groupMsg, reply: { messageId: 199 } }, { botId: 99999 })
+check('reply numeric positive id canonicalized', replyPos.ok && replyPos.value.signals.reply_to === '199')
+const replyNeg = normalizeInbound({ ...groupMsg, reply: { messageId: -1479118554 } }, { botId: 99999 })
+check('reply numeric negative id canonicalized', replyNeg.ok && replyNeg.value.signals.reply_to === '-1479118554')
+const replyEq = normalizeInbound({ ...groupMsg, reply: { messageId: '-1479118554' } }, { botId: 99999 })
+check('reply string/numeric forms share canonical value', replyEq.ok && replyEq.value.signals.reply_to === replyNeg.value.signals.reply_to)
+const replyBadObj = normalizeInbound({ ...groupMsg, reply: { messageId: { x: 1 } } }, { botId: 99999 })
+check('reply malformed id degrades to null, message still routed', replyBadObj.ok && replyBadObj.value.signals.reply_to === null)
+const replyBadType = normalizeInbound({ ...groupMsg, reply: { messageId: Number.NaN } }, { botId: 99999 })
+check('reply NaN id degrades to null, message still routed', replyBadType.ok && replyBadType.value.signals.reply_to === null)
+const replyEmpty = normalizeInbound({ ...groupMsg, reply: { messageId: '' } }, { botId: 99999 })
+check('reply empty id degrades to null, message still routed', replyEmpty.ok && replyEmpty.value.signals.reply_to === null)
+const replyJunk = normalizeInbound({ ...groupMsg, reply: 'not-an-object' }, { botId: 99999 })
+check('junk reply object degrades to null, message still routed', replyJunk.ok && replyJunk.value.signals.reply_to === null)
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed === 0 ? 0 : 1)
