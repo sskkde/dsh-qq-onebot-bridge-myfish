@@ -128,6 +128,27 @@ check('收到群消息事件且识别 @', events.message.length === 1 && events.
 check('收到撤回 notice 事件', events.notice.length === 1 && events.notice[0].messageId === 31)
 check('收到入群请求事件', events.request.length === 1 && events.request[0].flag === 'req-1' && events.request[0].comment === '答案：19')
 
+// ---- 空正文消息（如纯 @ 机器人）不转发，但必须留下可诊断的忽略原因，绝不静默丢弃 ----
+const warns = []
+const quietLogger = { info() {}, warn(msg) { warns.push(String(msg)) }, error() {} }
+const dropPort = port + 1
+const dropServer = new OneBotServer({ host: '127.0.0.1', port: dropPort, accessToken: '', botQq: 12345 }, quietLogger)
+const dropEvents = []
+dropServer.on('message', (message) => dropEvents.push(message))
+await dropServer.start()
+const dropClient = new WebSocket(`ws://127.0.0.1:${dropPort}`)
+await once(dropClient, 'open')
+await new Promise((resolve) => setTimeout(resolve, 50))
+dropClient.send(JSON.stringify({
+  post_type: 'message', message_type: 'group', group_id: 100000001, user_id: 200000001, message_id: 700000001,
+  sender: { card: 'owner' }, message: [{ type: 'at', data: { qq: 12345 } }],
+}))
+await new Promise((resolve) => setTimeout(resolve, 80))
+dropClient.close()
+await dropServer.stop()
+check('纯 @ 空正文不派发 message 事件', dropEvents.length === 0)
+check('纯 @ 空正文留可诊断忽略原因', warns.some((w) => w.includes('empty_text_at_only') && w.includes('700000001')), warns.join(' | '))
+
 // ---- v0.5.9：端口被占时必须"如实返回失败"，不许挂死、不许抛未捕获错误 ----
 // 场景：web 宿主与官方桌面端（Electron）同时跑同一份配置，只有一个能绑上 6700。
 {
