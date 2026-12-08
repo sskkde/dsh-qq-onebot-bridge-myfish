@@ -84,10 +84,11 @@ jobs:
           find lib control -type f \( -name '*.js' -o -name '*.mjs' \) -print0 \
             | xargs -0 -n1 node --check
 
-      - name: Control and MyFish router unit tests
+      # Upstream `npm test` (control-unit.mjs) spawns cmd.exe and assumes Windows paths;
+      # on ubuntu-latest run the five MyFish router / receipt / file-delivery unit suites.
+      - name: MyFish router and delivery unit tests
         run: |
           set -euo pipefail
-          npm test
           node test/normalized-inbound-unit.mjs
           node test/router-auth-unit.mjs
           node test/router-only-unit.mjs
