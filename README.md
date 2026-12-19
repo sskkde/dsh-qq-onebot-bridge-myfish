@@ -1,8 +1,14 @@
 # dsh-qq-onebot-bridge
 
+> **MyFish fork 与上游归属：** 本仓库 [`sskkde/dsh-qq-onebot-bridge-myfish`](https://github.com/sskkde/dsh-qq-onebot-bridge-myfish) 源自 [cheesehaqi/dsh-qq-onebot-bridge](https://github.com/cheesehaqi/dsh-qq-onebot-bridge)，保留上游作者归属与原 MIT `LICENSE`（未修改）。
+>
+> **MyFish 核心改动：** 为 DSH-my-fish Public Alpha 提供兼容与聚合发布分发；QQ ↔ OneBot 桥接及控制台核心能力沿用上游。
+>
+> **MyFish 安装：** 请从 [sskkde/dsh-my-fish GitHub Releases](https://github.com/sskkde/dsh-my-fish/releases) 下载本 fork 的 `.tgz`，再通过 DSH 安装下载的归档；不要用上游仓库或 npm 包安装 MyFish 版本。
+
 QQ ↔ DeepSeek Harness 双向桥插件（独立 bundle）。QQ 消息直接驱动 DSH agent 会话，agent 回复自动发回 QQ。
 
-当前版本 **v0.8.4** · [发布记录（Releases）](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) · [更新日志](CHANGELOG.md)
+当前版本 **v0.8.4** · [MyFish 聚合发布（Releases）](https://github.com/sskkde/dsh-my-fish/releases) · [更新日志](CHANGELOG.md)
 
 ## 架构
 
@@ -29,23 +35,21 @@ QQ 客户端 ←→ OneBot 实现（NapCat / LLOneBot / OpenShamrock / Lagrange�
 
 ## 安装 / 卸载
 
+MyFish 用户请先从 [sskkde/dsh-my-fish Releases](https://github.com/sskkde/dsh-my-fish/releases) 下载 QQ bridge `.tgz`，再安装下载的归档（示例中将它保存为 `qq-bridge.tgz`）：
+
 ```sh
+dsh plugin --profile web add ./qq-bridge.tgz
+```
 
-# 安装（本地目录）：先在被安装的目录里装运行时依赖，再注册插件
+卸载时运行：
 
-# 本地目录走 pnpm 的 link:，不会自动安装被链接包自己的依赖（ws）
-
-cd <本目录> && npm install --omit=dev
-dsh plugin --profile web add <本目录>
-
-# 卸载（随时可移除，独立 bundle 不影响其它插件）
-
+```sh
 dsh plugin --profile web remove dsh-qq-onebot-bridge
 ```
 
 装/卸后重启 `dsh web` 生效。
 
-> 官方依赖（`@deepseek-ai/dsh-*`、`@deepseek-ai/schemastery`）声明为 `peerDependencies`，由 DSH 随 profile 一起装好，插件目录里不需要重复安装。
+> 官方依赖（`@deepseek-ai/dsh-*`、`@deepseek-ai/schemastery`）声明为 `peerDependencies`，由 DSH 随 profile 一起装好；插件运行依赖随 `.tgz` 包的依赖声明安装。
 
 ### 官方桌面端（DSH Desktop）
 
@@ -53,7 +57,7 @@ dsh plugin --profile web remove dsh-qq-onebot-bridge
 
 装法与 web 版一致，只是走桌面端的插件管理界面：
 
-1. 桌面端 → 设置 → 插件 → 安装，选**本地目录**（就是本插件所在的目录，也就是 `dsh plugin --profile web add` 时填的那个路径），或直接填 GitHub 仓库地址；
+1. 桌面端 → 设置 → 插件 → 安装，选择从聚合 Release 下载的 MyFish `.tgz`；也可选本 fork 的本地目录（与 `dsh plugin --profile web add` 使用同一目录），不要填上游仓库地址安装 MyFish 版本；
 2. 配置同样写在 `~/.dsh/profiles/desktop/cordis.patch.yml`（`id: dsh-qq-onebot-bridge` 的 config），不要写进仓库；
 3. 重启桌面端生效。
 
@@ -162,7 +166,7 @@ profile 的 `cordis.patch.yml` 覆盖 `id: dsh-qq-onebot-bridge` 的 config（�
 | `recurringReminderEnabled` | `true` | 重复提醒：「每天8点」「每周一9点」「每个工作日15点」 |
 | `dailyReportEnabled` | `false` | 每日群日报（**默认关闭**）：到点让 agent 总结当天聊天并发到群里 |
 | `dailyReportTime` | `22:00` | 日报时间（本地 HH:mm） |
-| `dailyReportChats` | `[]` | 固定接收日报的会话（如 `["g:100000001"]`；为空则用 `/日报 on` 的开关，再为空则回落到全部群白名单） |
+| `dailyReportChats` | `[]` | 固定接收日报的会话（如 `["g:GROUP_ID"]`；为空则用 `/日报 on` 的开关，再为空则回落到全部群白名单） |
 | `sttEnabled` | `false` | 语音转文字总开关 |
 | `sttBaseUrl` | `https://open.bigmodel.cn/api/paas/v4` | STT 端点（OpenAI 兼容 `/audio/transcriptions`） |
 | `sttModel` | `glm-asr-2512` | STT 模型（智谱 `glm-asr-2512` / SiliconFlow `FunAudioLLM/SenseVoiceSmall`） |
@@ -318,7 +322,7 @@ ws://127.0.0.1:6700/
 
 ```js
 // ① 实例出口（宿主把它挂成 ctx.qqBridge；挂不上时用下面那个 import 兜底）
-const r = await ctx.qqBridge.sendText('g:123456', '你好')     // { ok, reason, chatKey }
+const r = await ctx.qqBridge.sendText('g:GROUP_ID', '你好')     // { ok, reason, chatKey }
 await ctx.qqBridge.sendImage('u:1001', '/abs/pic.png', '配文')
 ctx.qqBridge.sessions()   // [{ chatKey, sessionId, turnActive }]（只读副本）
 ctx.qqBridge.config()     // 配置快照：token / apiKey / secret / password / cookie 已抹掉
@@ -399,17 +403,12 @@ if (api.instanceId !== lastInstanceId) { lastInstanceId = api.instanceId; reRegi
   那时任何破坏性改动都不疼，一旦有数字，上面三条就生效。
 - 内部实现（私有方法、文件格式、trace 字段）**不在此承诺范围内**，随便重构。
 
-### 关于 fork：上游只有一条线
+### 关于上游与 MyFish fork
 
-- **本仓库只维护 `main` + tag**（例如 `v0.7.4`）。GitHub 上的 fork 是**别人的副本**：它不等于上游分支，
-  也不会自动进这里——fork 里有多少提交，这条 `main` 一条都不受影响。
-- **我们不合并、也不 rebase 别人的 fork 历史**：那些提交按 fork 作者自己的节奏演进，硬并进来历史会读不懂。
-  想贡献就开 issue 或 PR（小改动直接 PR 最快）；想长期维护一条自己的线也完全没问题——按我们的 tag rebase 即可。
-  我们不会去抄你的提交历史，但**想法可以取**（v0.7.4 的「污点窗口」就来自 issue #4 作者的补丁分支）。
-- 装的时候认准**本仓库或 npm 包**，别从任意 fork 装——里面的代码可能被改过，而 README 与 CHANGELOG 只描述这条线。
-- **给"按字面锚点做补丁"的人**：我们重构不会为兼容放慢，但会在 CHANGELOG 里点出来——
-  尤其是 `lib/bridge.js` **顶部的 import 块**、以及某个函数被**整块重写**这种会让人重锚的改动。
-  （这条是 issue #4 作者要求的：他的补丁库靠"在 pristine 的哪个唯一字符串处替换"定位，import 一动锚点就没了。）
+- 本仓库是独立维护的 MyFish fork，源自 [cheesehaqi/dsh-qq-onebot-bridge](https://github.com/cheesehaqi/dsh-qq-onebot-bridge)；它与上游各自演进，fork 的改动不会自动进入上游。
+- 上游仓库的维护与合并策略由上游作者决定；贡献上游请使用上游仓库的 issue / PR。
+- MyFish 用户应认准 [sskkde/dsh-my-fish Releases](https://github.com/sskkde/dsh-my-fish/releases) 中的 `.tgz`；不要把上游 npm 包或任意第三方 fork 当作 MyFish 发布包。
+- 上游文档中关于按字面锚点维护补丁的提醒仅适用于上游 `lib/bridge.js` 与其发布历史；本 fork 有独立变更与发布记录。
 
 ## 命令与调试
 
@@ -590,7 +589,7 @@ npm run shortcut
 | 仓库本身 | 不含任何密钥/口令/真实 QQ 号：密钥只存在于你的 DSH profile 配置（仓库外）；`test/privacy-unit.mjs` 每次跑测试都会重新扫描全部被跟踪文件（真实号从你本机私有配置或 `DSH_QQ_PRIVATE_IDS` 现取，测试文件里不含真实号） |
 | 控制台 | 只绑 `127.0.0.1`，所有接口需 token（存在被忽略的 `qq-control.json`），拒绝跨站 Origin |
 
-> 部署事实：本插件是 **DSH bundle**，运行在 DSH profile 内，`@deepseek-ai/dsh-*`、`@deepseek-ai/schemastery` 等官方 peer 依赖随 profile 一起装好。**官方包必须写全作用域名**：不带作用域的 `schemastery` 是另一个包（3.18.0），只有在"别的插件恰好把它 hoist 到共享 node_modules"时才能解析——v0.4.0 之前 `lib/` 正是这么写的，换到干净环境立刻 `ERR_MODULE_NOT_FOUND`（[issue #1](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/issues/1)）；现已统一用作用域名，并由 `test/static-unit.mjs` 静态守住（裸名/未声明的 import 直接测试失败）。`ws` 是普通运行时依赖，本地目录安装要按上面「安装」一节先 `npm install`。把 `lib/` 单独拷出来裸跑仍然跑不起来（设计如此，不是缺依赖）。
+> 部署事实：本插件是 **DSH bundle**，运行在 DSH profile 内，`@deepseek-ai/dsh-*`、`@deepseek-ai/schemastery` 等官方 peer 依赖随 profile 一起装好。**官方包必须写全作用域名**：不带作用域的 `schemastery` 是另一个包（3.18.0），只有在"别的插件恰好把它 hoist 到共享 node_modules"时才能解析——v0.4.0 之前 `lib/` 正是这么写的，换到干净环境立刻 `ERR_MODULE_NOT_FOUND`（[issue #1](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/issues/1)）；现已统一用作用域名，并由 `test/static-unit.mjs` 静态守住（裸名/未声明的 import 直接测试失败）。`ws` 是普通运行时依赖：直接从本 fork 源码目录开发安装时需先装依赖；MyFish `.tgz` 已含依赖声明，按上面归档方式安装。把 `lib/` 单独拷出来裸跑仍然跑不起来（设计如此，不是缺依赖）。
 
 ## R3：受控文件出站 seam（2026-11-14，隔离验证）
 
@@ -605,9 +604,9 @@ R3 在宿主专属 API 上新增 `sendRouterFile`（`ctx.qqBridge.sendRouterFile
 
 ## 更新日志
 
-> **每个发过的版本都有 Release 页**（27 个 tag 全覆盖：该版改了什么 + 与上一版的完整 diff 链接）：
-> <https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases> —— 想快速判断"要不要升级"看这里；
-> 想读完整历史（缺陷清单、测试计数）看 `CHANGELOG.md`。
+> **上游版本历史**：原始 `cheesehaqi/dsh-qq-onebot-bridge` 的 Release 页（27 个 tag 全覆盖）记录了上游改动与版本 diff；这是上游历史参考，不是 MyFish 安装来源：
+> <https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases>
+> MyFish 安装请使用本文顶部说明的聚合 Release `.tgz`；完整历史（缺陷清单、测试计数）见 `CHANGELOG.md`。
 
 最近五个版本（始终滚动展示）：
 
@@ -618,4 +617,4 @@ R3 在宿主专属 API 上新增 `sendRouterFile`（`ctx.qqBridge.sendRouterFile
 - **v0.8.0** — 「本地账号中心」：`/accounts` 11 个分区（基础信息 / 账号配置 / 网络配置 / 文件 / 插件 / 运行日志 / 实时测试 / 运行与设备 / 系统配置 / 操作记录 / 关于）；网络配置可增删改与启停、系统配置可改端口与回环地址、插件可启停卸载，写前均有 `.bak` 备份；实时测试支持「单发 / 即时调试 15 秒」并能点开事件看完整链路；修掉 `assistantText` 在 `content` 非数组时崩溃（会吞掉整条回复）
 
 **更早的版本（v0.4 线及之前）见 [CHANGELOG.md](CHANGELOG.md)** —— 完整历史、每个版本的缺陷清单与测试计数都在那里。
-也可以直接在 [Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases) 页按版本过滤（每版都带 `compare/v上一版...v本版` 的 diff 链接）。
+也可以在[上游 Releases](https://github.com/cheesehaqi/dsh-qq-onebot-bridge/releases)页按上游版本过滤（每版都带 `compare/v上一版...v本版` 的 diff 链接）。

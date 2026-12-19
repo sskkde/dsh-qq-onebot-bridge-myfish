@@ -10,11 +10,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cheesehaqi/dsh-qq-onebot-bridge.git"
+    "url": "git+https://github.com/sskkde/dsh-qq-onebot-bridge-myfish.git"
   },
-  "homepage": "https://github.com/cheesehaqi/dsh-qq-onebot-bridge#readme",
+  "homepage": "https://github.com/sskkde/dsh-qq-onebot-bridge-myfish#readme",
   "bugs": {
-    "url": "https://github.com/cheesehaqi/dsh-qq-onebot-bridge/issues"
+    "url": "https://github.com/sskkde/dsh-qq-onebot-bridge-myfish/issues"
   },
   "bin": {
     "qq-control": "./control/bin/qq-control.mjs"
