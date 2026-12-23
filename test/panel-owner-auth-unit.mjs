@@ -206,7 +206,9 @@ check('admitOwner：admit 抛错 → 503（不把异常变成放行）',
  * cookie——没有 cookie → 401，有 cookie → owner Peer。归一化只该改变传输头，
  * 绝不该改变这里的身份结论。
  */
-function dshLikeAdmit(headers = {}) {
+function dshLikeAdmit(request = {}) {
+  // `connection.admit` 的入参是 `{ headers }`，不是裸 headers 对象。
+  const headers = request?.headers ?? {}
   const host = headers.host
   if (typeof host !== 'string' || host === '') return { rejection: 403 }
   if (headers['sec-fetch-site'] === 'cross-site') return { rejection: 403 }
@@ -277,7 +279,7 @@ function dshLikeAdmit(headers = {}) {
     normalizeDesktopAdmissionHeaders({ host: 'qq.example.com', origin: 'dsh-app://app', 'x-forwarded-proto': 'https, http' })?.origin === 'https://qq.example.com')
 
   let seen = null
-  const recordingAdmit = (headers) => { seen = headers; return dshLikeAdmit(headers) }
+  const recordingAdmit = (request) => { seen = request?.headers ?? {}; return dshLikeAdmit(request) }
   const desktopHeaders = {
     host: '127.0.0.1:3080',
     origin: 'dsh-app://app',
