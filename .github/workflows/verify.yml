@@ -85,7 +85,7 @@ jobs:
             | xargs -0 -n1 node --check
 
       # Upstream `npm test` (control-unit.mjs) spawns cmd.exe and assumes Windows paths;
-      # on ubuntu-latest run the five MyFish router / receipt / file-delivery unit suites.
+      # on ubuntu-latest run the six MyFish router / receipt / file-delivery / panel-auth unit suites.
       - name: MyFish router and delivery unit tests
         run: |
           set -euo pipefail
@@ -94,6 +94,7 @@ jobs:
           node test/router-only-unit.mjs
           node test/channel-receipt-unit.mjs
           node test/file-delivery-unit.mjs
+          node test/panel-owner-auth-unit.mjs
 
       - name: Pack tarball
         run: |
