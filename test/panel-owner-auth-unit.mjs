@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import { QQBridge } from '../lib/bridge.js'
 import { Config, configDefaults, numberMetaOf } from '../lib/index.js'
 import { PANEL_CONTROL_KEYS, PANEL_KEYS } from '../lib/panel.js'
-import { admitOwner, getPanelControl, mountQqAiPanel, sameSiteGuard } from '../lib/settings-routes.js'
+import { admitOwner, getPanelControl, mountQqAiPanel, normalizeDesktopAdmissionHeaders, sameSiteGuard } from '../lib/settings-routes.js'
 
 let passed = 0
 let failed = 0
@@ -67,8 +67,10 @@ function makeHost(admission) {
     },
   }
   if (admission !== 'missing-get') {
+    // admission 既可以是固定返回值，也可以是 `(headers) => result`（模拟真实 DSH 按请求头鉴权）。
+    const admit = typeof admission === 'function' ? admission : () => admission
     host.get = (name) => (name === 'connection'
-      ? (admission === undefined ? undefined : { admit: () => admission })
+      ? (admission === undefined ? undefined : { admit })
       : undefined)
   }
   return { host, routes }
@@ -197,6 +199,27 @@ check('admitOwner：admit 抛错 → 503（不把异常变成放行）',
   dispose()
 }
 
+/**
+ * 模拟真实 DSH `connection.admit` 的准入口径（`dsh-client-connection/lib/index.js` 的
+ * `isTrustedApiRequest`）：无 Host → 403；`sec-fetch-site: cross-site` → 403；
+ * Origin 存在时必须是 http(s) 且与 Host 同 authority，否则 403；以上通过后才看浏览器
+ * cookie——没有 cookie → 401，有 cookie → owner Peer。归一化只该改变传输头，
+ * 绝不该改变这里的身份结论。
+ */
+function dshLikeAdmit(headers = {}) {
+  const host = headers.host
+  if (typeof host !== 'string' || host === '') return { rejection: 403 }
+  if (headers['sec-fetch-site'] === 'cross-site') return { rejection: 403 }
+  if (headers.origin !== undefined) {
+    let originUrl
+    try { originUrl = new URL(headers.origin) } catch { return { rejection: 403 } }
+    const httpScheme = originUrl.protocol === 'https:' || originUrl.protocol === 'http:'
+    if (!httpScheme || originUrl.host !== host) return { rejection: 403 }
+  }
+  if (typeof headers.cookie !== 'string' || headers.cookie === '') return { rejection: 401 }
+  return { peer: OWNER_PEER }
+}
+
 // ── 3. 合法 owner + HTTPS 反代 / dsh-*:// 放行；跨站严格拒绝 ─────────────────
 {
   const workspace = makeWorkspace()
@@ -241,6 +264,52 @@ check('admitOwner：admit 抛错 → 503（不把异常变成放行）',
     sameSiteGuard({ headers: { origin: 'dsh-app://app', 'sec-fetch-site': 'cross-site' } }, { requireJson: false }).ok === true)
   check('sameSiteGuard：evil.example 跨站拒绝',
     sameSiteGuard({ headers: { host: 'qq.example.com', origin: 'https://evil.example' } }, { requireJson: false }).ok === false)
+  dispose()
+}
+
+// ── 3b. 桌面端传输头归一化（T03 阻断修复）：dsh-*:// + cross-site 仍以 cookie 定身份 ─
+{
+  check('normalizeDesktopAdmissionHeaders：非 dsh-* Origin → null（无需归一化）',
+    normalizeDesktopAdmissionHeaders({ host: 'qq.example.com', origin: 'https://qq.example.com' }) === null)
+  check('normalizeDesktopAdmissionHeaders：没有 Host → null',
+    normalizeDesktopAdmissionHeaders({ origin: 'dsh-app://app' }) === null)
+  check('normalizeDesktopAdmissionHeaders：x-forwarded-proto 首个值 https → https Origin',
+    normalizeDesktopAdmissionHeaders({ host: 'qq.example.com', origin: 'dsh-app://app', 'x-forwarded-proto': 'https, http' })?.origin === 'https://qq.example.com')
+
+  let seen = null
+  const recordingAdmit = (headers) => { seen = headers; return dshLikeAdmit(headers) }
+  const desktopHeaders = {
+    host: '127.0.0.1:3080',
+    origin: 'dsh-app://app',
+    'sec-fetch-site': 'cross-site',
+    cookie: 'dsh-auth-placeholder',
+  }
+  const admitted = admitOwner({ get: () => ({ admit: recordingAdmit }) }, { headers: desktopHeaders })
+  check('桌面端 dsh-*:// + cross-site：归一化传输头后以 cookie 通过 owner 鉴权',
+    admitted?.ok === true, brief(admitted))
+  check('dshLikeAdmit 实际收到归一化后的 headers：Origin=http://127.0.0.1:3080 且无 sec-fetch-site',
+    seen?.origin === 'http://127.0.0.1:3080' && !('sec-fetch-site' in (seen ?? {})), brief(seen))
+  check('归一化是浅拷贝：不修改调用方原始 headers',
+    desktopHeaders.origin === 'dsh-app://app' && desktopHeaders['sec-fetch-site'] === 'cross-site')
+
+  const noCookie = admitOwner({ get: () => ({ admit: dshLikeAdmit }) }, {
+    headers: { host: '127.0.0.1:3080', origin: 'dsh-app://app', 'sec-fetch-site': 'cross-site' },
+  })
+  check('同一真实口径下：桌面端归一化后仍然要求 cookie，缺 cookie → 401',
+    noCookie?.status === 401, String(noCookie?.status))
+
+  const evil = admitOwner({ get: () => ({ admit: dshLikeAdmit }) }, {
+    headers: { host: '127.0.0.1:3080', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site', cookie: 'dsh-auth-placeholder' },
+  })
+  check('同一真实口径下：Origin=https://evil.example + cross-site（不归一化）→ 403',
+    evil?.status === 403, String(evil?.status))
+
+  const workspace = makeWorkspace()
+  const { routes, dispose } = mountPanel(dshLikeAdmit, workspace)
+  const response = makeResponse()
+  await routeOf(routes, '/qqai/panel').handler(fakeRequest('GET', undefined, desktopHeaders), response)
+  check('真实 DSH 口径下：桌面端带 dsh Origin + cookie 的 GET /qqai/panel → 200',
+    response.out.status === 200, String(response.out.status))
   dispose()
 }
 
