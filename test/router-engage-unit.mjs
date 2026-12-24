@@ -115,7 +115,7 @@ const makeBridge = (server, config = {}) => {
   const server = makeServer()
   const { bridge } = makeBridge(server)
   const inboxRecords = []
-  bridge.inbox = { record: (...args) => { inboxRecords.push(args) } }
+  bridge.inbox.record = (...args) => { inboxRecords.push(args) }
   bridge.start()
   check('no notice listener before a typing handler is registered', server.listenerCount('notice') === 0)
   const received = []
