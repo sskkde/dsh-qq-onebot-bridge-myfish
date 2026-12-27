@@ -6,10 +6,11 @@
  * 真实非空 file_id 才是 sent+file_id；缺失/null 与 retcode 非零/超时一律保守 unknown（不补造、
  * 不自动重发）。真实 QQ 送达 NOT_RUN。不创建第二发送队列。
  */
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { QQBridge } from '../lib/bridge.js'
+import { Config } from '../lib/index.js'
 
 let passed = 0
 let failed = 0
@@ -19,14 +20,14 @@ function check(name, ok, extra = '') {
 }
 
 /** 真实 QQBridge + 最小桩依赖（temp cwd；不连 OneBot，不出网）。 */
-function harness({ routerOnly = true, socket = 'open', uploadResult, uploadError, roots = [] } = {}) {
+function harness({ routerOnly = true, socket = 'open', uploadResult, uploadError, roots = [], inlineMaxBytes = 1024, maxBytes = 1024 * 1024 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'qq-file-'))
   mkdirSync(join(dir, 'staging'), { recursive: true })
   const calls = []
   const bridge = new QQBridge(
     { logger: { info() {}, warn() {} } },
     { cwd: dir, routerOnly, botQq: 10000, hostCapability: 'host-cap', allowGroups: [55501], allowUsers: [10001],
-      routerFileRoots: roots, routerFileMaxBytes: 1024 * 1024 },
+      routerFileRoots: roots, routerFileMaxBytes: maxBytes, routerFileInlineMaxBytes: inlineMaxBytes },
     {
       currentSocket: () => (socket === null ? null : { readyState: 1, OPEN: 1 }),
       uploadFile: async (sock, messageType, targetId, file, name) => {
@@ -190,6 +191,118 @@ const stagedFileOf = (dir, name = 'task-abc-r1.md', bytes = '# sealed report\n')
   )
   check('group target maps to upload_group_file', r.status === 'sent' && r.action === 'upload_group_file' && calls[0].messageType === 'group' && calls[0].targetId === 55501)
   cleanup()
+}
+
+// ── D9 (#51)：inline_base64 跨容器传文件 ────────────────────────────────────────
+{
+  // content_base64 → base64://<...> 经 upload_private_file；file_id 映射 sent
+  const { bridge, calls, cleanup } = harness({ inlineMaxBytes: 64, uploadResult: { file_id: 'INLINE-1' } })
+  const api = bridge.createHostApi()
+  const raw = Buffer.from('inline report body\n')
+  const r = await api.sendRouterFile(
+    { mode: 'inline_base64', channel: 'private', conversation_id: '10001', content_base64: raw.toString('base64'), name: 'inline.md', client_msg_id: 'in-1' },
+    { capability: 'host-cap' },
+  )
+  check('inline_base64 content maps to base64:// wire payload and sent+file_id',
+    r.status === 'sent' && r.file_id === 'INLINE-1' && r.action === 'upload_private_file'
+      && calls.length === 1 && calls[0].messageType === 'private' && calls[0].targetId === 10001
+      && calls[0].file === `base64://${raw.toString('base64')}` && calls[0].name === 'inline.md', JSON.stringify(r))
+  const dup = await api.sendRouterFile(
+    { mode: 'inline_base64', channel: 'private', conversation_id: '10001', content_base64: raw.toString('base64'), name: 'inline.md', client_msg_id: 'in-1' },
+    { capability: 'host-cap' },
+  )
+  check('inline_base64 duplicate attempt refuses before submission', dup.status === 'failed' && dup.provably_not_submitted === true && dup.reason === 'duplicate_client_msg_id')
+  check('inline_base64 duplicate never reaches OneBot again', calls.length === 1)
+  cleanup()
+}
+
+{
+  // 超限：解码字节 > routerFileInlineMaxBytes → 提交前拒绝
+  const { bridge, calls, cleanup } = harness({ inlineMaxBytes: 64 })
+  const r = await bridge.createHostApi().sendRouterFile(
+    { mode: 'inline_base64', channel: 'private', conversation_id: '10001', content_base64: Buffer.alloc(65, 7).toString('base64'), name: 'big.md', client_msg_id: 'in-big' },
+    { capability: 'host-cap' },
+  )
+  check('inline_base64 over limit refuses before submission', r.status === 'failed' && r.provably_not_submitted === true && r.reason === 'inline_too_large', JSON.stringify(r))
+  check('inline_base64 over limit never reaches OneBot', calls.length === 0)
+  cleanup()
+}
+
+{
+  // 群聊与未授权目标一律拒发（inline 仅限主人私聊）
+  const { bridge, calls, cleanup } = harness({ inlineMaxBytes: 256 })
+  const api = bridge.createHostApi()
+  const body = Buffer.from('hi').toString('base64')
+  const group = await api.sendRouterFile(
+    { mode: 'inline_base64', channel: 'group', conversation_id: '55501', content_base64: body, name: 'g.md', client_msg_id: 'in-g' },
+    { capability: 'host-cap' },
+  )
+  check('inline_base64 group target rejected', group?.ok === false && group.code === 'TARGET_NOT_ALLOWED', JSON.stringify(group))
+  const stranger = await api.sendRouterFile(
+    { mode: 'inline_base64', channel: 'private', conversation_id: '10002', content_base64: body, name: 's.md', client_msg_id: 'in-s' },
+    { capability: 'host-cap' },
+  )
+  check('inline_base64 stranger target rejected', stranger?.ok === false && stranger.code === 'TARGET_NOT_ALLOWED', JSON.stringify(stranger))
+  const noCap = await bridge.sendRouterFile(
+    { mode: 'inline_base64', channel: 'private', conversation_id: '10001', content_base64: body, name: 'x.md', client_msg_id: 'in-nc' },
+  )
+  check('inline_base64 without host capability rejected', noCap?.ok === false && noCap.code === 'HOST_CAPABILITY_REQUIRED')
+  check('inline_base64 refusals never reach OneBot', calls.length === 0)
+  cleanup()
+}
+
+{
+  // inline 从允许路径读取并编码（不允许根 / 超限路径仍拒）
+  const { bridge, calls, dir, cleanup } = harness({ inlineMaxBytes: 64, maxBytes: 1024 * 1024, uploadResult: { file_id: 'INLINE-2' } })
+  const api = bridge.createHostApi()
+  const staged = stagedFileOf(dir, 'inline-path.md', 'path body\n')
+  const r = await api.sendRouterFile(
+    { mode: 'inline_base64', channel: 'private', conversation_id: '10001', path: staged, client_msg_id: 'in-p' },
+    { capability: 'host-cap' },
+  )
+  check('inline_base64 path mode encodes allowed file to base64://',
+    r.status === 'sent' && calls.length === 1 && calls[0].file === `base64://${readFileSync(staged).toString('base64')}` && calls[0].name === 'inline-path.md', JSON.stringify(r))
+  const outside = await api.sendRouterFile(
+    { mode: 'inline_base64', channel: 'private', conversation_id: '10001', path: '/etc/hostname', client_msg_id: 'in-p2' },
+    { capability: 'host-cap' },
+  )
+  check('inline_base64 path outside allowed roots refuses before submission', outside.status === 'failed' && outside.provably_not_submitted === true && String(outside.reason).startsWith('file_rejected'), JSON.stringify(outside))
+  cleanup()
+}
+
+// ── D9 (#51)：只读能力探活 probeRouterFileCapability ──────────────────────────
+{
+  const { bridge, cleanup } = harness({ inlineMaxBytes: 4096, maxBytes: 8192 })
+  const api = bridge.createHostApi()
+  const ext = bridge.createExtensionApi()
+  const ok = await api.probeRouterFileCapability({ capability: 'host-cap' })
+  check('probe returns ok + connected + routerOnly + modes + limits + implementation',
+    ok?.ok === true && ok.connected === true && ok.routerOnly === true
+      && JSON.stringify(ok.modes) === JSON.stringify(['inline_base64', 'local_path'])
+      && ok.maxInlineBytes === 4096 && ok.maxFileBytes === 8192
+      && ok.implementation && typeof ok.implementation === 'object', JSON.stringify(ok))
+  check('probe leaks no secret or absolute host path',
+    !JSON.stringify(ok).includes('host-cap') && !JSON.stringify(ok).includes(bridge.config.cwd))
+  const noCap = await api.probeRouterFileCapability()
+  const wrong = await api.probeRouterFileCapability({ capability: 'wrong-cap' })
+  check('probe without/wrong capability is rejected', noCap?.ok === false && noCap.code === 'HOST_CAPABILITY_REQUIRED' && wrong?.ok === false && wrong.code === 'HOST_CAPABILITY_REQUIRED')
+  check('probeRouterFileCapability is absent from generic extension API', !('probeRouterFileCapability' in ext) && !('sendRouterFile' in ext))
+  cleanup()
+}
+
+{
+  // routerOnly 关闭：探活如实报 modes=[] 且 routerOnly=false；无连接：connected=false
+  const { bridge, cleanup } = harness({ routerOnly: false, socket: null, inlineMaxBytes: 2048 })
+  const r = await bridge.createHostApi().probeRouterFileCapability({ capability: 'host-cap' })
+  check('probe reflects routerOnly off and offline socket', r?.ok === true && r.routerOnly === false && r.connected === false && Array.isArray(r.modes) && r.modes.length === 0, JSON.stringify(r))
+  check('probe maxInlineBytes reflects configured inline limit', r.maxInlineBytes === 2048)
+  cleanup()
+}
+
+{
+  // schema 默认值：routerFileInlineMaxBytes = 5 MiB
+  const cfg = Config({})
+  check('Config schema default routerFileInlineMaxBytes is 5 MiB', cfg.routerFileInlineMaxBytes === 5 * 1024 * 1024, String(cfg.routerFileInlineMaxBytes))
 }
 
 console.log(`\nfile-delivery-unit: ${passed} passed, ${failed} failed`)
