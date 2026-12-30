@@ -1,5 +1,6 @@
 /**
  * T02（docs #33）：router-only 轻互动 host seam 与私聊对方输入态回调的 MOCK 单元测试。
+ * T02（docs #92）：私聊贴表情直接拒绝（0 出站 / 不扣 ActionGate 配额）与群聊内层 result 校验。
  *
  * 证据层：MOCK。只证明 hostCapability 鉴权、extension API 隔离、白名单 / fail-closed、
  * ActionGate 调用形状、以及 router-only 输入态回调「不落盘、不回复」；真实 QQ / NapCat
@@ -25,10 +26,11 @@ const makeServer = () => {
   server.sent = []
   server.inputStatus = []
   server.emojiLikes = []
+  server.emojiLikeResult = { data: {} }
   server.currentSocket = () => ({ readyState: 1, OPEN: 1 })
   server.sendSegments = async (...args) => { server.sent.push(args); return { data: { message_id: 'unexpected' } } }
   server.setInputStatus = async (...args) => { server.inputStatus.push(args); return { data: {} } }
-  server.setMsgEmojiLike = async (...args) => { server.emojiLikes.push(args); return { data: {} } }
+  server.setMsgEmojiLike = async (...args) => { server.emojiLikes.push(args); return server.emojiLikeResult }
   return server
 }
 const makeBridge = (server, config = {}) => {
@@ -40,7 +42,13 @@ const makeBridge = (server, config = {}) => {
     { info() {}, warn() {}, error() {} },
   )
   const gateCalls = []
-  bridge.gate = { run: async (...args) => { gateCalls.push(args); return { ok: true } } }
+  bridge.gate = {
+    run: async (...args) => {
+      gateCalls.push(args)
+      const value = await args[3]()
+      return { ok: true, value }
+    },
+  }
   return { bridge, gateCalls }
 }
 
@@ -91,21 +99,32 @@ const makeBridge = (server, config = {}) => {
   bridge.stop()
 }
 
-// ── 4. 贴表情：白名单、message_id / 数字 emoji_id、ActionGate 形状 ─────────────
+// ── 4. 贴表情：私聊拒绝、群聊 result 校验、白名单、message_id / 数字 emoji_id ──
 {
   const server = makeServer()
   const { bridge, gateCalls } = makeBridge(server)
   const api = bridge.createHostApi()
-  const privateOk = await api.sendRouterEmojiLike({ channel: 'private', conversation_id: '10001', message_id: 'msg-1', emoji_id: '128077' }, { capability: CAP })
-  check('private emoji like is allowed and gated', privateOk?.ok === true && privateOk.message_id === 'msg-1', JSON.stringify(privateOk))
-  check('emoji like runs through set_msg_emoji_like with a chat key', gateCalls[0]?.[0] === 'set_msg_emoji_like' && gateCalls[0]?.[1] === 'u:10001')
+  const privateDenied = await api.sendRouterEmojiLike({ channel: 'private', conversation_id: '10001', message_id: 'msg-1', emoji_id: '128077' }, { capability: CAP })
+  check('private emoji like is refused as PRIVATE_EMOJI_UNSUPPORTED', privateDenied?.ok === false && privateDenied.code === 'PRIVATE_EMOJI_UNSUPPORTED', JSON.stringify(privateDenied))
+  check('private emoji like performs 0 outbound calls and consumes no ActionGate quota', server.emojiLikes.length === 0 && gateCalls.length === 0, `outbound=${server.emojiLikes.length} gate=${gateCalls.length}`)
+  server.emojiLikeResult = { result: 0 }
   const groupOk = await api.sendRouterEmojiLike({ channel: 'group', conversation_id: '55501', message_id: 'msg-2', emoji_id: '128514' }, { capability: CAP })
-  check('group emoji like is allowed only inside allowGroups', groupOk?.ok === true)
+  check('group emoji like with result=0 is allowed and gated', groupOk?.ok === true && groupOk.message_id === 'msg-2' && String(groupOk.emoji_id) === '128514', JSON.stringify(groupOk))
+  check('group emoji like runs through set_msg_emoji_like with a chat key', gateCalls[0]?.[0] === 'set_msg_emoji_like' && gateCalls[0]?.[1] === 'g:55501' && server.emojiLikes.length === 1)
+  server.emojiLikeResult = { result: 65002, errMsg: 'emoji like not supported' }
+  const groupFailed = await api.sendRouterEmojiLike({ channel: 'group', conversation_id: '55501', message_id: 'msg-3', emoji_id: '128514' }, { capability: CAP })
+  check('group emoji like inner result=65002 is SEND_FAILED with errMsg', groupFailed?.ok === false && groupFailed.code === 'SEND_FAILED' && groupFailed.reason === 'emoji like not supported', JSON.stringify(groupFailed))
+  server.emojiLikeResult = { data: { result: 65002, errMsg: 'nested failure' } }
+  const groupNestedFailed = await api.sendRouterEmojiLike({ channel: 'group', conversation_id: '55501', message_id: 'msg-4', emoji_id: '128514' }, { capability: CAP })
+  check('group emoji like data.result=65002 is SEND_FAILED with errMsg', groupNestedFailed?.ok === false && groupNestedFailed.code === 'SEND_FAILED' && groupNestedFailed.reason === 'nested failure', JSON.stringify(groupNestedFailed))
+  server.emojiLikeResult = { result: 65002 }
+  const groupFallback = await api.sendRouterEmojiLike({ channel: 'group', conversation_id: '55501', message_id: 'msg-5', emoji_id: '128514' }, { capability: CAP })
+  check('group emoji like inner failure without errMsg reports the result code', groupFallback?.ok === false && groupFallback.code === 'SEND_FAILED' && groupFallback.reason === 'emoji_like result=65002', JSON.stringify(groupFallback))
   const stranger = await api.sendRouterEmojiLike({ channel: 'group', conversation_id: '55502', message_id: 'msg-2', emoji_id: '128514' }, { capability: CAP })
   check('group emoji like outside allowGroups is refused', stranger?.ok === false && stranger.code === 'TARGET_NOT_ALLOWED')
-  const missingMessage = await api.sendRouterEmojiLike({ channel: 'private', conversation_id: '10001', message_id: '', emoji_id: '128077' }, { capability: CAP })
+  const missingMessage = await api.sendRouterEmojiLike({ channel: 'group', conversation_id: '55501', message_id: '', emoji_id: '128077' }, { capability: CAP })
   check('missing message_id is refused', missingMessage?.ok === false && missingMessage.code === 'INVALID_PAYLOAD')
-  const nonNumeric = await api.sendRouterEmojiLike({ channel: 'private', conversation_id: '10001', message_id: 'msg-1', emoji_id: 'thumbs_up' }, { capability: CAP })
+  const nonNumeric = await api.sendRouterEmojiLike({ channel: 'group', conversation_id: '55501', message_id: 'msg-1', emoji_id: 'thumbs_up' }, { capability: CAP })
   check('non-numeric emoji_id is refused (host must map the semantic name)', nonNumeric?.ok === false && nonNumeric.code === 'INVALID_PAYLOAD')
   bridge.stop()
 }
