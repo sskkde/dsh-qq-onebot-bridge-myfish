@@ -91,6 +91,8 @@ jobs:
         run: |
           set -euo pipefail
           node test/normalized-inbound-unit.mjs
+          node test/onebot-api-unit.mjs
+          node test/router-sticker-image-unit.mjs
           node test/router-auth-unit.mjs
           node test/router-only-unit.mjs
           node test/channel-receipt-unit.mjs
