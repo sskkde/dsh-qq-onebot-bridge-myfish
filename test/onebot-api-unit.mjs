@@ -6,7 +6,7 @@
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { WebSocket } from 'ws'
-import { OneBotServer, mentionsByName, parseNotice, parseRequest, stripMentionName } from '../lib/onebot.js'
+import { OneBotServer, mentionsByName, parseMessage, parseNotice, parseRequest, stripMentionName } from '../lib/onebot.js'
 
 let passed = 0
 let failed = 0
@@ -27,6 +27,40 @@ const recall = parseNotice({ post_type: 'notice', notice_type: 'group_recall', g
 check('parseNotice 撤回携带 messageId', recall.messageId === 777 && recall.noticeType === 'group_recall')
 check('parseNotice 撤回携带 operatorId', recall.operatorId === 6)
 check('parseNotice 非 notice 返回 null', parseNotice({ post_type: 'message' }) === null)
+
+// ---- D3（docs #95）：parseMessage 保留 image 的 subType/summary 与 mface 的 url/summary/emojiId ----
+const parsedImage = parseMessage([
+  { type: 'image', data: { file: 'abc.png', url: 'https://example.invalid/a.png', sub_type: 1, summary: '[动画表情]' } },
+], 0)
+check('parseMessage image 保留 subType/summary',
+  parsedImage.images.length === 1 && parsedImage.images[0].kind === 'image' && parsedImage.images[0].subType === 1
+  && parsedImage.images[0].summary === '[动画表情]' && parsedImage.images[0].file === 'abc.png'
+  && parsedImage.images[0].url === 'https://example.invalid/a.png', JSON.stringify(parsedImage.images))
+const parsedImageAlias = parseMessage([{ type: 'image', data: { file: 'x.jpg', subType: 0 } }], 0)
+check('parseMessage image 兼容 subType 别名并保留 0', parsedImageAlias.images[0]?.subType === 0)
+const parsedImageDefault = parseMessage([{ type: 'image', data: { file: 'y.png' } }], 0)
+check('parseMessage image subType 缺省为 0', parsedImageDefault.images[0]?.subType === 0)
+const parsedMface = parseMessage([
+  { type: 'mface', data: { url: 'https://example.invalid/m.png', summary: '[表情]', emoji_id: '42' } },
+], 0)
+check('parseMessage mface 保留 url/summary/emojiId',
+  parsedMface.images.length === 1 && parsedMface.images[0].kind === 'mface'
+  && parsedMface.images[0].url === 'https://example.invalid/m.png'
+  && parsedMface.images[0].summary === '[表情]' && parsedMface.images[0].emojiId === '42',
+  JSON.stringify(parsedMface.images))
+const parsedMfaceAlias = parseMessage([{ type: 'mface', data: { emojiId: '43' } }], 0)
+check('parseMessage mface 兼容 emojiId 别名', parsedMfaceAlias.images[0]?.emojiId === '43')
+const parsedCqImage = parseMessage('[CQ:image,file=a.png,url=https://example.invalid/a.png,sub_type=1,summary=动画表情]', 0)
+check('parseMessage CQ 字符串 image 保留 sub_type/summary/file',
+  parsedCqImage.images.length === 1 && parsedCqImage.images[0].subType === 1
+  && parsedCqImage.images[0].summary === '动画表情' && parsedCqImage.images[0].file === 'a.png',
+  JSON.stringify(parsedCqImage.images))
+const parsedCqMface = parseMessage('[CQ:mface,emoji_id=99,summary=表情,url=https://example.invalid/m.png]', 0)
+check('parseMessage CQ 字符串 mface 保留 emojiId/summary/url',
+  parsedCqMface.images.length === 1 && parsedCqMface.images[0].kind === 'mface'
+  && parsedCqMface.images[0].emojiId === '99' && parsedCqMface.images[0].summary === '表情'
+  && parsedCqMface.images[0].url === 'https://example.invalid/m.png',
+  JSON.stringify(parsedCqMface.images))
 
 // ---- live transport ----
 const port = 16600 + Math.floor(Math.random() * 300)
@@ -84,6 +118,24 @@ await expectFrame('get_version_info 负载', () => server.getVersionInfo(socket)
 await expectFrame('get_group_notice 负载', () => server.getGroupNotice(socket, 9), (f) => f.action === '_get_group_notice' && f.params.group_id === 9)
 await expectFrame('get_group_msg_history 负载', () => server.getGroupMsgHistory(socket, 9, 100, 5), (f) => f.action === 'get_group_msg_history' && f.params.count === 5)
 
+// ---- D3（docs #95）：sendImageSegment 通过 base64:// + sub_type 发送图片段 ----
+await expectFrame('sendImageSegment 私聊 base64 图片默认 sub_type=1',
+  () => server.sendImageSegment(socket, 'private', 5, { base64: 'QUJD' }),
+  (f) => f.action === 'send_private_msg' && f.params.user_id === 5
+    && Array.isArray(f.params.message) && f.params.message.length === 1
+    && f.params.message[0]?.type === 'image'
+    && f.params.message[0]?.data?.file === 'base64://QUJD'
+    && f.params.message[0]?.data?.sub_type === 1
+    && f.params.message[0]?.data?.summary === '[动画表情]',
+  4242)
+await expectFrame('sendImageSegment 群聊支持 sub_type=0 回退与自定义 summary',
+  () => server.sendImageSegment(socket, 'group', 9, { base64: 'QUJD', subType: 0, summary: '[图片]' }),
+  (f) => f.action === 'send_group_msg' && f.params.group_id === 9
+    && f.params.message[0]?.type === 'image'
+    && f.params.message[0]?.data?.file === 'base64://QUJD'
+    && f.params.message[0]?.data?.sub_type === 0
+    && f.params.message[0]?.data?.summary === '[图片]')
+
 // ---- v0.5.8 新动作：**线路级**负载（真正的组装在 lib/onebot.js，mock 层断言不了它）----
 // 探针红线：`enable` 省略时 NapCat 按 false 处理（= 静默撤管理员），
 // 所以这里必须看到 enable **始终存在**，撤管理员时是 false 而不是缺字段。
@@ -127,6 +179,20 @@ await new Promise((resolve) => setTimeout(resolve, 80))
 check('收到群消息事件且识别 @', events.message.length === 1 && events.message[0].atMe === true && events.message[0].text === '你好')
 check('收到撤回 notice 事件', events.notice.length === 1 && events.notice[0].messageId === 31)
 check('收到入群请求事件', events.request.length === 1 && events.request[0].flag === 'req-1' && events.request[0].comment === '答案：19')
+
+// ---- D3（docs #95）：私聊纯图片入站（text 为空）不被丢弃，且 image 段元数据保留 ----
+client.send(JSON.stringify({
+  post_type: 'message', message_type: 'private', user_id: 10001, message_id: 32,
+  sender: { nickname: '小明' },
+  message: [{ type: 'image', data: { file: 'abc.png', url: 'https://example.invalid/a.png', sub_type: 1, summary: '[动画表情]' } }],
+}))
+await new Promise((resolve) => setTimeout(resolve, 80))
+const privateImageEvent = events.message.find((message) => message.messageType === 'private' && message.text === '')
+check('私聊纯图片入站事件派发且保留 subType/summary',
+  privateImageEvent !== undefined && privateImageEvent.images.length === 1
+  && privateImageEvent.images[0].subType === 1 && privateImageEvent.images[0].summary === '[动画表情]'
+  && privateImageEvent.images[0].url === 'https://example.invalid/a.png',
+  JSON.stringify(privateImageEvent?.images))
 
 // ---- 空正文消息（如纯 @ 机器人）不转发，但必须留下可诊断的忽略原因，绝不静默丢弃 ----
 const warns = []

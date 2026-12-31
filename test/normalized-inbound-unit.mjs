@@ -73,6 +73,99 @@ check('record/forward inbound rejected as unsupported attachment', !recordForwar
 const emptyText = normalizeInbound({ ...groupMsg, text: '   ' })
 check('empty text inbound rejected', !emptyText.ok && emptyText.code === 'EMPTY_TEXT_UNSUPPORTED' && emptyText.field === 'message')
 
+// —— D3（docs #95）：仅私聊放行受控 images（含纯图 text === ''）；群聊/文件/语音/转发保持 fail-closed ——
+const privateImageOnly = normalizeInbound({
+  ...privateMsg,
+  messageId: 'msg-100-image',
+  text: '',
+  images: [{ kind: 'image', subType: 1, summary: '[动画表情]', url: 'https://example.invalid/a.png', file: 'a.png', injected: 'drop-me' }],
+}, { botId: 99999, receivedAt: 1700000000000 })
+check('private image-only inbound accepted (empty text)', privateImageOnly.ok, JSON.stringify(privateImageOnly))
+const privateImage = privateImageOnly.ok ? privateImageOnly.value : null
+check('private image maps into content.images with controlled shape',
+  privateImage !== null && Array.isArray(privateImage.content.images) && privateImage.content.images.length === 1
+  && privateImage.content.images[0].kind === 'image'
+  && privateImage.content.images[0].sub_type === 1
+  && privateImage.content.images[0].summary === '[动画表情]'
+  && privateImage.content.images[0].url === 'https://example.invalid/a.png'
+  && privateImage.content.images[0].file === 'a.png',
+  JSON.stringify(privateImage?.content?.images))
+check('private image unknown fields are dropped',
+  privateImage !== null && !('injected' in privateImage.content.images[0])
+  && !('subType' in privateImage.content.images[0]))
+check('private image keeps empty text', privateImage !== null && privateImage.content.text === '')
+
+const privateMface = normalizeInbound({
+  ...privateMsg,
+  messageId: 'msg-100-mface',
+  text: '',
+  images: [{ kind: 'mface', url: 'https://example.invalid/m.gif', file: '', summary: '[表情]', emojiId: '123' }],
+}, { botId: 99999 })
+check('private mface-only inbound accepted',
+  privateMface.ok && privateMface.value.content.images.length === 1
+  && privateMface.value.content.images[0].kind === 'mface'
+  && privateMface.value.content.images[0].sub_type === 0
+  && privateMface.value.content.images[0].url === 'https://example.invalid/m.gif',
+  JSON.stringify(privateMface))
+
+const privateImageText = normalizeInbound({
+  ...privateMsg,
+  messageId: 'msg-100-image-text',
+  text: '看看这个',
+  images: [{ kind: 'image', subType: 0, summary: '', url: 'https://example.invalid/b.jpg', file: 'b.jpg' }],
+}, { botId: 99999 })
+check('private text + image accepted with both preserved',
+  privateImageText.ok && privateImageText.value.content.text === '看看这个'
+  && privateImageText.value.content.images.length === 1
+  && privateImageText.value.content.images[0].sub_type === 0)
+
+const groupImageOnly = normalizeInbound({ ...groupMsg, messageId: 'msg-200-image', text: '', images: [{ kind: 'image', subType: 1, url: 'https://example.invalid/g.png' }] })
+check('group image-only inbound remains ATTACHMENTS_UNSUPPORTED',
+  !groupImageOnly.ok && groupImageOnly.code === 'ATTACHMENTS_UNSUPPORTED' && groupImageOnly.field === 'message')
+
+const privateFile = normalizeInbound({ ...privateMsg, messageId: 'msg-100-file', text: '', files: [{ name: 'report.pdf' }] })
+check('private file inbound rejected as unsupported attachment',
+  !privateFile.ok && privateFile.code === 'ATTACHMENTS_UNSUPPORTED' && privateFile.field === 'message')
+const privateRecord = normalizeInbound({ ...privateMsg, messageId: 'msg-100-record', text: '', records: [{ file: 'voice.amr' }] })
+check('private record inbound rejected as unsupported attachment',
+  !privateRecord.ok && privateRecord.code === 'ATTACHMENTS_UNSUPPORTED' && privateRecord.field === 'message')
+const privateForward = normalizeInbound({ ...privateMsg, messageId: 'msg-100-forward', text: '', forwards: [{ id: 'forward-1' }] })
+check('private forward inbound rejected as unsupported attachment',
+  !privateForward.ok && privateForward.code === 'ATTACHMENTS_UNSUPPORTED' && privateForward.field === 'message')
+
+const fourImages = Array.from({ length: 4 }, (_item, index) => ({
+  kind: 'image', subType: 0, summary: '', url: `https://example.invalid/${index}.png`, file: '',
+}))
+const fourRes = normalizeInbound({ ...privateMsg, messageId: 'msg-100-four', text: '', images: fourImages }, { botId: 99999 })
+check('private up to 4 images accepted', fourRes.ok && fourRes.value.content.images.length === 4)
+const fiveRes = normalizeInbound({
+  ...privateMsg,
+  messageId: 'msg-100-five',
+  text: '',
+  images: [...fourImages, { kind: 'image', subType: 0, summary: '', url: 'https://example.invalid/4.png', file: '' }],
+}, { botId: 99999 })
+check('private over 4 images rejected fail-closed',
+  !fiveRes.ok && fiveRes.code === 'ATTACHMENTS_UNSUPPORTED' && fiveRes.field === 'message')
+const badKind = normalizeInbound({
+  ...privateMsg,
+  messageId: 'msg-100-bad-kind',
+  text: '',
+  images: [{ kind: 'video', url: 'https://example.invalid/v.mp4' }],
+}, { botId: 99999 })
+check('private unknown image kind rejected fail-closed',
+  !badKind.ok && badKind.code === 'ATTACHMENTS_UNSUPPORTED' && badKind.field === 'message')
+const badEntry = normalizeInbound({
+  ...privateMsg,
+  messageId: 'msg-100-bad-entry',
+  text: '',
+  images: ['https://example.invalid/not-an-object.png'],
+}, { botId: 99999 })
+check('private non-object image entry rejected fail-closed',
+  !badEntry.ok && badEntry.code === 'ATTACHMENTS_UNSUPPORTED' && badEntry.field === 'message')
+const privateImageNoText = normalizeInbound({ ...privateMsg, messageId: 'msg-100-image-no-text', text: '', images: [] }, { botId: 99999 })
+check('private empty images array still requires text',
+  !privateImageNoText.ok && privateImageNoText.code === 'EMPTY_TEXT_UNSUPPORTED' && privateImageNoText.field === 'message')
+
 const exact = 'x'.repeat(MAX_INBOUND_BYTES)
 const over = 'x'.repeat(MAX_INBOUND_BYTES + 1)
 const exactRes = normalizeInbound({ ...privateMsg, text: exact })
