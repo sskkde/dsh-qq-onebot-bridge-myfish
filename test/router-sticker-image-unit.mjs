@@ -21,6 +21,11 @@ function check(name, ok, extra = '') {
   else { failed++; console.log('FAIL', name, extra) }
 }
 
+/** D3（docs #109 / Issue #112）：提交前拒绝统一回执断言。 */
+const isPreSubmit = (r, code, retryable) => r?.ok === false && r.code === code
+  && r.status === 'failed' && r.provably_not_submitted === true && r.retryable === retryable
+  && typeof r.reason === 'string'
+
 const dir = mkdtempSync(join(tmpdir(), 'qq-router-sticker-image-'))
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('png-body')])
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('jpeg-body')])
@@ -75,9 +80,9 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
   const payload = { channel: 'private', conversation_id: '10001', content_base64: b64(PNG), mime: 'image/png', client_msg_id: 'ac-1' }
   const noCap = await host.sendRouterImage(payload)
   const wrongCap = await host.sendRouterImage(payload, { capability: 'wrong-cap' })
-  check('missing/wrong capability is refused',
-    noCap?.ok === false && noCap.code === 'HOST_CAPABILITY_REQUIRED'
-    && wrongCap?.ok === false && wrongCap.code === 'HOST_CAPABILITY_REQUIRED',
+  check('missing/wrong capability is refused with structured non-retryable receipts',
+    isPreSubmit(noCap, 'HOST_CAPABILITY_REQUIRED', false)
+    && isPreSubmit(wrongCap, 'HOST_CAPABILITY_REQUIRED', false),
     `${JSON.stringify(noCap)} ${JSON.stringify(wrongCap)}`)
   check('capability refusals never reach OneBot or ActionGate',
     server.imageSegments.length === 0 && gateCalls.length === 0)
@@ -135,10 +140,10 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
   const strangerGroup = await api.sendRouterImage({
     channel: 'group', conversation_id: '55502', content_base64: b64(PNG), mime: 'image/png', client_msg_id: 'wl-2',
   }, { capability: CAP })
-  check('private target outside allowUsers is refused',
-    strangerPrivate?.ok === false && strangerPrivate.code === 'TARGET_NOT_ALLOWED', JSON.stringify(strangerPrivate))
-  check('group target outside allowGroups is refused',
-    strangerGroup?.ok === false && strangerGroup.code === 'TARGET_NOT_ALLOWED', JSON.stringify(strangerGroup))
+  check('private target outside allowUsers is refused with structured non-retryable receipt',
+    isPreSubmit(strangerPrivate, 'TARGET_NOT_ALLOWED', false), JSON.stringify(strangerPrivate))
+  check('group target outside allowGroups is refused with structured non-retryable receipt',
+    isPreSubmit(strangerGroup, 'TARGET_NOT_ALLOWED', false), JSON.stringify(strangerGroup))
   check('whitelist refusals perform 0 outbound and 0 gate',
     server.imageSegments.length === 0 && gateCalls.length === 0)
   const runtime = api.setRuntimeAllowUsers([20002], { capability: CAP })
@@ -169,23 +174,32 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
 
   const before = server.imageSegments.length
   const mismatch = await send({ content_base64: b64(PNG), mime: 'image/jpeg' })
-  check('magic/mime mismatch is rejected', mismatch?.ok === false && mismatch.code === 'IMAGE_MIME_MISMATCH', JSON.stringify(mismatch))
+  check('magic/mime mismatch is rejected',
+    isPreSubmit(mismatch, 'IMAGE_MIME_MISMATCH', false), JSON.stringify(mismatch))
   const badMime = await send({ content_base64: b64(PNG), mime: 'image/svg+xml' })
-  check('unsupported declared mime is rejected', badMime?.ok === false && badMime.code === 'UNSUPPORTED_IMAGE_TYPE', JSON.stringify(badMime))
+  check('unsupported declared mime is rejected',
+    isPreSubmit(badMime, 'UNSUPPORTED_IMAGE_TYPE', false), JSON.stringify(badMime))
   const fakeMagic = await send({ content_base64: Buffer.from('this is not an image').toString('base64'), mime: 'image/png' })
-  check('unrecognized magic is rejected', fakeMagic?.ok === false && fakeMagic.code === 'UNSUPPORTED_IMAGE_TYPE', JSON.stringify(fakeMagic))
+  check('unrecognized magic is rejected',
+    isPreSubmit(fakeMagic, 'UNSUPPORTED_IMAGE_TYPE', false), JSON.stringify(fakeMagic))
   const badBase64 = await send({ content_base64: 'not base64' })
-  check('malformed base64 is rejected', badBase64?.ok === false && badBase64.code === 'INVALID_PAYLOAD', JSON.stringify(badBase64))
+  check('malformed base64 is rejected',
+    isPreSubmit(badBase64, 'INVALID_PAYLOAD', false), JSON.stringify(badBase64))
   const badSubType = await send({ sub_type: 2 })
-  check('unsupported sub_type is rejected', badSubType?.ok === false && badSubType.code === 'INVALID_PAYLOAD', JSON.stringify(badSubType))
+  check('unsupported sub_type is rejected',
+    isPreSubmit(badSubType, 'INVALID_PAYLOAD', false), JSON.stringify(badSubType))
   const badSummary = await send({ summary: 123 })
-  check('non-string summary is rejected', badSummary?.ok === false && badSummary.code === 'INVALID_PAYLOAD', JSON.stringify(badSummary))
+  check('non-string summary is rejected',
+    isPreSubmit(badSummary, 'INVALID_PAYLOAD', false), JSON.stringify(badSummary))
   const badTarget = await send({ conversation_id: 'abc' })
-  check('non-numeric conversation id is rejected', badTarget?.ok === false && badTarget.code === 'INVALID_PAYLOAD', JSON.stringify(badTarget))
+  check('non-numeric conversation id is rejected',
+    isPreSubmit(badTarget, 'INVALID_PAYLOAD', false), JSON.stringify(badTarget))
   const badChannel = await send({ channel: 'channel' })
-  check('unsupported channel is rejected', badChannel?.ok === false && badChannel.code === 'INVALID_PAYLOAD', JSON.stringify(badChannel))
+  check('unsupported channel is rejected',
+    isPreSubmit(badChannel, 'INVALID_PAYLOAD', false), JSON.stringify(badChannel))
   const notObject = await api.sendRouterImage('not-an-object', { capability: CAP })
-  check('non-object payload is rejected', notObject?.ok === false && notObject.code === 'INVALID_PAYLOAD', JSON.stringify(notObject))
+  check('non-object payload is rejected',
+    isPreSubmit(notObject, 'INVALID_PAYLOAD', false), JSON.stringify(notObject))
   check('all format/payload refusals perform 0 extra outbound and 0 extra gate',
     server.imageSegments.length === before && gateCalls.length === before)
   bridge.stop()
@@ -208,9 +222,8 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
   const overRes = await api.sendRouterImage({
     channel: 'private', conversation_id: '10001', content_base64: b64(over), mime: 'image/png', client_msg_id: 'sz-over',
   }, { capability: CAP })
-  check('over 5 MiB image is rejected with IMAGE_TOO_LARGE',
-    overRes?.ok === false && overRes.code === 'IMAGE_TOO_LARGE' && overRes.status === 'failed'
-    && overRes.provably_not_submitted === true, JSON.stringify(overRes))
+  check('over 5 MiB image is rejected with structured non-retryable IMAGE_TOO_LARGE',
+    isPreSubmit(overRes, 'IMAGE_TOO_LARGE', false), JSON.stringify(overRes))
   check('over 5 MiB performs 0 outbound and 0 extra gate',
     server.imageSegments.length === 1 && gateCalls.length === 1)
   bridge.stop()
@@ -223,9 +236,9 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
   const api = bridge.createHostApi()
   const payload = { channel: 'private', conversation_id: '10001', content_base64: b64(PNG), mime: 'image/png', client_msg_id: 'gate-1' }
   const denied = await api.sendRouterImage(payload, { capability: CAP })
-  check('ActionGate denial rejects with ACTION_GATE_DENIED and 0 outbound',
-    denied?.ok === false && denied.code === 'ACTION_GATE_DENIED' && denied.status === 'failed'
-    && denied.provably_not_submitted === true && server.imageSegments.length === 0 && gateCalls.length === 1,
+  check('ActionGate denial rejects with structured non-retryable ACTION_GATE_DENIED and 0 outbound',
+    isPreSubmit(denied, 'ACTION_GATE_DENIED', false)
+    && server.imageSegments.length === 0 && gateCalls.length === 1,
     JSON.stringify(denied))
   bridge.gate = { run: async (...args) => ({ ok: true, value: await args[3]() }) }
   const retried = await api.sendRouterImage(payload, { capability: CAP })
@@ -241,8 +254,8 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
   const noConn = await api.sendRouterImage({
     channel: 'private', conversation_id: '10001', content_base64: b64(PNG), mime: 'image/png', client_msg_id: 'nc-1',
   }, { capability: CAP })
-  check('missing OneBot connection rejects with NO_ONEBOT_CONNECTION and 0 outbound',
-    noConn?.ok === false && noConn.code === 'NO_ONEBOT_CONNECTION' && noConn.provably_not_submitted === true
+  check('missing OneBot connection rejects with structured retryable NO_ONEBOT_CONNECTION and 0 outbound',
+    isPreSubmit(noConn, 'NO_ONEBOT_CONNECTION', true) && noConn.reason === 'no_onebot_connection'
     && server.imageSegments.length === 0 && gateCalls.length === 0, JSON.stringify(noConn))
   bridge.stop()
 }
@@ -256,7 +269,7 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
   }, { capability: CAP })
   check('send failure reports unknown (not provably submitted, never auto-retried)',
     failed?.ok === false && failed.code === 'SEND_FAILED' && failed.status === 'unknown'
-    && failed.provably_not_submitted !== true, JSON.stringify(failed))
+    && failed.provably_not_submitted !== true && failed.retryable !== true, JSON.stringify(failed))
   bridge.stop()
 }
 {
@@ -265,9 +278,8 @@ const makeBridge = (server, config = {}, { denyGate = false } = {}) => {
   const r = await bridge.createHostApi().sendRouterImage({
     channel: 'private', conversation_id: '10001', content_base64: b64(PNG), mime: 'image/png', client_msg_id: 'ro-1',
   }, { capability: CAP })
-  check('routerOnly off rejects the image seam (provably not submitted)',
-    r?.ok === false && r.code === 'ROUTER_ONLY_DISABLED' && r.status === 'failed'
-    && r.provably_not_submitted === true && server.imageSegments.length === 0, JSON.stringify(r))
+  check('routerOnly off rejects the image seam with structured non-retryable receipt',
+    isPreSubmit(r, 'ROUTER_ONLY_DISABLED', false) && server.imageSegments.length === 0, JSON.stringify(r))
   bridge.stop()
 }
 
