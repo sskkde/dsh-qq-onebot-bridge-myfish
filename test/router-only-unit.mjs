@@ -121,6 +121,81 @@ check('unknown receipt normalized', r3.receipt?.status === 'unknown' && !('weird
   rmSync(dir, { recursive: true, force: true })
 }
 
+// D3（docs #109 / Issue #112）：sendRouterText 提交前拒绝统一结构化回执与 retryable 分类。
+{
+  const makeTextBridge = ({ routerOnly = true, socket = true, handler = {}, sendError } = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'qq-router-text-'))
+    const calls = []
+    const server = new EventEmitter()
+    server.currentSocket = () => (socket ? { readyState: 1, OPEN: 1 } : null)
+    server.sendSegments = async (...args) => {
+      calls.push(args)
+      if (sendError) throw sendError
+      return { data: { message_id: 'TEXT-1' } }
+    }
+    const bridge = new QQBridge(
+      { on: () => () => {}, emit() {}, get: () => undefined },
+      { cwd: dir, routerOnly, botQq: 99999, hostCapability: 'host-cap', allowGroups: [55501], allowUsers: [10001], notifyEnabled: false },
+      server,
+      { info() {}, warn() {}, error() {} },
+    )
+    bridge.routerHandler = handler === null ? null : handler
+    return { bridge, calls, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
+  }
+  const isPreSubmit = (r, code, retryable, reason) => r?.ok === false && r.code === code
+    && r.status === 'failed' && r.provably_not_submitted === true && r.retryable === retryable
+    && typeof r.reason === 'string' && r.reason !== '' && (reason === undefined || r.reason === reason)
+  const payload = { channel: 'group', conversation_id: '55501', text: 'hi', client_msg_id: 'text-1' }
+
+  {
+    const { bridge, calls, cleanup } = makeTextBridge()
+    const noCap = await bridge.sendRouterText(payload)
+    const wrongCap = await bridge.sendRouterText(payload, { capability: 'wrong-cap' })
+    check('text: capability refusals are structured non-retryable',
+      isPreSubmit(noCap, 'HOST_CAPABILITY_REQUIRED', false, 'host_capability_required')
+      && isPreSubmit(wrongCap, 'HOST_CAPABILITY_REQUIRED', false, 'host_capability_required'), JSON.stringify(noCap))
+    const invalid = await bridge.sendRouterText({ channel: 'group', conversation_id: 'abc', text: 'hi' }, { capability: 'host-cap' })
+    check('text: invalid payload refusal is structured non-retryable',
+      isPreSubmit(invalid, 'INVALID_PAYLOAD', false, 'invalid_payload'), JSON.stringify(invalid))
+    const denied = await bridge.sendRouterText({ channel: 'group', conversation_id: '99999', text: 'hi' }, { capability: 'host-cap' })
+    check('text: target refusal is structured non-retryable',
+      isPreSubmit(denied, 'TARGET_NOT_ALLOWED', false, 'target_not_allowed'), JSON.stringify(denied))
+    check('text: structured refusals never reach OneBot', calls.length === 0)
+    cleanup()
+  }
+  {
+    const { bridge, calls, cleanup } = makeTextBridge({ routerOnly: false })
+    const r = await bridge.sendRouterText(payload, { capability: 'host-cap' })
+    check('text: routerOnly-off refusal is structured non-retryable',
+      isPreSubmit(r, 'ROUTER_ONLY_DISABLED', false, 'router_only_disabled'), JSON.stringify(r))
+    check('text: routerOnly-off refusal never reaches OneBot', calls.length === 0)
+    cleanup()
+  }
+  {
+    const { bridge, calls, cleanup } = makeTextBridge({ handler: null })
+    const r = await bridge.sendRouterText(payload, { capability: 'host-cap' })
+    check('text: missing router handler refusal is structured non-retryable',
+      isPreSubmit(r, 'NO_ROUTER_HANDLER', false, 'no_router_handler'), JSON.stringify(r))
+    check('text: missing router handler refusal never reaches OneBot', calls.length === 0)
+    cleanup()
+  }
+  {
+    const { bridge, calls, cleanup } = makeTextBridge({ socket: false })
+    const r = await bridge.sendRouterText(payload, { capability: 'host-cap' })
+    check('text: missing OneBot connection refusal is structured retryable',
+      isPreSubmit(r, 'NO_ONEBOT_CONNECTION', true, 'no_onebot_connection'), JSON.stringify(r))
+    check('text: missing OneBot connection refusal never reaches OneBot', calls.length === 0)
+    cleanup()
+  }
+  {
+    const { bridge, calls, cleanup } = makeTextBridge({ sendError: new Error('echo timeout') })
+    const r = await bridge.sendRouterText(payload, { capability: 'host-cap' })
+    check('text: post-submit failure stays unknown and not provably pre-submit',
+      r.status === 'unknown' && r.provably_not_submitted !== true && calls.length === 1, JSON.stringify(r))
+    cleanup()
+  }
+}
+
 // 结构断言：bridge 在 routerOnly 分支后必须立即 return，且该分支位于旧命令/模型路径之前。
 const bridgeSource = readFileSync(join(here, '..', 'lib', 'bridge.js'), 'utf8')
 // 定位“路由调用点”本身，而不是文件里第一处 routerOnly 判定（P1-5 在扩展出口也有一处同名判定）
